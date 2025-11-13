@@ -1,41 +1,34 @@
+// tools/linkedinScraperTool.ts - UPDATE THIS
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import axios from "axios";
 import * as cheerio from "cheerio";
 
-/**
- * LinkedIn Job Scraper Tool
- * 
- * Scrapes LinkedIn for job postings related to bioinformatics and computational biology roles.
- * Returns structured job data including title, company, location, and URL.
- */
 export const linkedinScraperTool = createTool({
   id: "linkedin-scraper",
   description:
-    "Scrapes LinkedIn job postings for bioinformatics, computational biology, and related roles. Returns a list of job opportunities with details like title, company, location, and direct links.",
+    "Scrapes LinkedIn job postings for bioinformatics, computational biology, and related roles.",
 
   inputSchema: z.object({
     roles: z
       .array(z.string())
-      .describe(
-        "Array of job role keywords to search for (e.g., 'bioinformatics intern', 'ML intern')"
-      ),
+      .describe("Array of job role keywords to search for"),
   }),
 
   outputSchema: z.object({
     jobs: z.array(
       z.object({
-        jobId: z.string().describe("Unique job identifier"),
-        title: z.string().describe("Job title"),
-        company: z.string().describe("Company name"),
-        location: z.string().describe("Job location"),
-        jobUrl: z.string().describe("Direct link to job posting"),
-        postingDate: z.string().describe("When the job was posted"),
-        description: z.string().describe("Job description snippet"),
+        jobId: z.string(),
+        title: z.string(),
+        company: z.string(),
+        location: z.string(),
+        jobUrl: z.string(),
+        postingDate: z.string(),
+        description: z.string(),
       })
     ),
-    totalFound: z.number().describe("Total number of jobs found"),
-    searchedRoles: z.array(z.string()).describe("Roles that were searched"),
+    totalFound: z.number(),
+    searchedRoles: z.array(z.string()),
   }),
 
   execute: async ({ context, mastra }) => {
@@ -56,117 +49,141 @@ export const linkedinScraperTool = createTool({
 
     const seenJobIds = new Set<string>();
 
-    try {
-      // Search for each role
+    // ===== OPTION 1: Using ScraperAPI (Recommended) =====
+    const SCRAPER_API_KEY = process.env.SCRAPER_API_KEY;
+    
+    if (SCRAPER_API_KEY) {
+      try {
+        for (const role of context.roles) {
+          logger?.info(`🔎 [linkedinScraperTool] Searching for: ${role}`);
+
+          const linkedinUrl = `https://www.linkedin.com/jobs/search?keywords=${encodeURIComponent(role)}&location=Worldwide&f_TPR=r86400&position=1&pageNum=0`;
+          
+          // Use ScraperAPI to bypass LinkedIn's blocking
+          const scraperApiUrl = `http://api.scraperapi.com?api_key=${SCRAPER_API_KEY}&url=${encodeURIComponent(linkedinUrl)}&render=true`;
+
+          try {
+            const response = await axios.get(scraperApiUrl, {
+              timeout: 30000, // ScraperAPI can take longer
+            });
+
+            const $ = cheerio.load(response.data);
+            const jobCards = $(".base-card");
+
+            logger?.info(
+              `📄 [linkedinScraperTool] Found ${jobCards.length} job cards for "${role}"`
+            );
+
+            jobCards.each((_, element) => {
+              try {
+                const $card = $(element);
+                const titleElement = $card.find(".base-search-card__title");
+                const companyElement = $card.find(".base-search-card__subtitle");
+                const locationElement = $card.find(".job-search-card__location");
+                const linkElement = $card.find(".base-card__full-link");
+                const dateElement = $card.find("time");
+
+                const title = titleElement.text().trim();
+                const company = companyElement.text().trim();
+                const location = locationElement.text().trim();
+                const jobUrl = linkElement.attr("href")?.trim() || "";
+                const postingDate = dateElement.attr("datetime") || dateElement.text().trim();
+
+                const jobIdMatch = jobUrl.match(/\/view\/(\d+)/);
+                const jobId = jobIdMatch ? jobIdMatch[1] : "";
+
+                const descriptionElement = $card.find(".base-search-card__snippet");
+                const description = descriptionElement.text().trim();
+
+                if (title && company && jobUrl && jobId && !seenJobIds.has(jobId)) {
+                  seenJobIds.add(jobId);
+                  allJobs.push({
+                    jobId,
+                    title,
+                    company,
+                    location: location || "Not specified",
+                    jobUrl,
+                    postingDate: postingDate || "Recently",
+                    description: description || "No description available",
+                  });
+                }
+              } catch (cardError) {
+                logger?.warn(`⚠️ [linkedinScraperTool] Error parsing job card`);
+              }
+            });
+
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+          } catch (searchError: any) {
+            logger?.error(
+              `❌ [linkedinScraperTool] Error searching for "${role}": ${searchError.message}`
+            );
+          }
+        }
+      } catch (error: any) {
+        logger?.error(`❌ [linkedinScraperTool] Fatal error: ${error.message}`);
+      }
+    }
+    
+    // ===== OPTION 2: Using RapidAPI (Fallback) =====
+    else if (process.env.RAPIDAPI_KEY) {
+      logger?.info("🔑 Using RapidAPI LinkedIn Data API");
+      
       for (const role of context.roles) {
-        logger?.info(`🔎 [linkedinScraperTool] Searching for: ${role}`);
-
-        // LinkedIn public job search URL
-        const searchUrl = `https://www.linkedin.com/jobs/search?keywords=${encodeURIComponent(role)}&location=Worldwide&position=1&pageNum=0`;
-
         try {
-          const response = await axios.get(searchUrl, {
-            headers: {
-              "User-Agent":
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-              Accept:
-                "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-              "Accept-Language": "en-US,en;q=0.5",
-              "Accept-Encoding": "gzip, deflate, br",
-              Connection: "keep-alive",
-              "Upgrade-Insecure-Requests": "1",
-            },
-            timeout: 15000,
-          });
-
-          const $ = cheerio.load(response.data);
-
-          // LinkedIn job cards
-          const jobCards = $(".base-card");
-
-          logger?.info(
-            `📄 [linkedinScraperTool] Found ${jobCards.length} job cards for "${role}"`
+          const response = await axios.get(
+            'https://linkedin-data-api.p.rapidapi.com/search-jobs',
+            {
+              params: {
+                keywords: role,
+                locationId: '103644278', // Worldwide
+                datePosted: 'past24Hours',
+                sort: 'mostRecent'
+              },
+              headers: {
+                'X-RapidAPI-Key': process.env.RAPIDAPI_KEY,
+                'X-RapidAPI-Host': 'linkedin-data-api.p.rapidapi.com'
+              },
+              timeout: 10000
+            }
           );
 
-          jobCards.each((_, element) => {
-            try {
-              const $card = $(element);
-
-              // Extract job details
-              const titleElement = $card.find(".base-search-card__title");
-              const companyElement = $card.find(".base-search-card__subtitle");
-              const locationElement = $card.find(
-                ".job-search-card__location"
-              );
-              const linkElement = $card.find(".base-card__full-link");
-              const dateElement = $card.find("time");
-
-              const title = titleElement.text().trim();
-              const company = companyElement.text().trim();
-              const location = locationElement.text().trim();
-              const jobUrl = linkElement.attr("href")?.trim() || "";
-              const postingDate =
-                dateElement.attr("datetime") || dateElement.text().trim();
-
-              // Extract job ID from URL
-              const jobIdMatch = jobUrl.match(/\/view\/(\d+)/);
-              const jobId = jobIdMatch ? jobIdMatch[1] : "";
-
-              // Get description snippet if available
-              const descriptionElement = $card.find(
-                ".base-search-card__snippet"
-              );
-              const description = descriptionElement.text().trim();
-
-              // Only add if we have essential data and haven't seen this job before
-              if (
-                title &&
-                company &&
-                jobUrl &&
-                jobId &&
-                !seenJobIds.has(jobId)
-              ) {
-                seenJobIds.add(jobId);
-                allJobs.push({
-                  jobId,
-                  title,
-                  company,
-                  location: location || "Not specified",
-                  jobUrl,
-                  postingDate: postingDate || "Recently",
-                  description: description || "No description available",
-                });
-              }
-            } catch (cardError) {
-              logger?.warn(
-                `⚠️ [linkedinScraperTool] Error parsing job card: ${cardError}`
-              );
+          const jobs = response.data.data || [];
+          
+          jobs.forEach((job: any) => {
+            const jobId = job.id || job.jobId || '';
+            
+            if (jobId && !seenJobIds.has(jobId)) {
+              seenJobIds.add(jobId);
+              allJobs.push({
+                jobId,
+                title: job.title || '',
+                company: job.company || job.companyName || '',
+                location: job.location || 'Not specified',
+                jobUrl: job.url || job.link || '',
+                postingDate: job.postedDate || 'Recently',
+                description: job.description || 'No description available'
+              });
             }
           });
 
-          // Add a small delay between requests to be respectful
           await new Promise((resolve) => setTimeout(resolve, 2000));
-        } catch (searchError) {
-          logger?.error(
-            `❌ [linkedinScraperTool] Error searching for "${role}": ${searchError}`
-          );
+        } catch (error: any) {
+          logger?.error(`❌ RapidAPI error for "${role}": ${error.message}`);
         }
       }
-
-      logger?.info(
-        `✅ [linkedinScraperTool] Scraping complete. Found ${allJobs.length} unique jobs`
-      );
-
-      return {
-        jobs: allJobs,
-        totalFound: allJobs.length,
-        searchedRoles: context.roles,
-      };
-    } catch (error) {
-      logger?.error(
-        `❌ [linkedinScraperTool] Fatal error during scraping: ${error}`
-      );
-      throw error;
+    } else {
+      logger?.error("❌ No API key found! Set SCRAPER_API_KEY or RAPIDAPI_KEY");
+      throw new Error("LinkedIn scraping requires SCRAPER_API_KEY or RAPIDAPI_KEY");
     }
+
+    logger?.info(
+      `✅ [linkedinScraperTool] Scraping complete. Found ${allJobs.length} unique jobs`
+    );
+
+    return {
+      jobs: allJobs,
+      totalFound: allJobs.length,
+      searchedRoles: context.roles,
+    };
   },
 });
